@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, CATEGORIES, UNITS } from '../db/db.js'
-import { addInventoryItem, deleteInventoryItem } from '../db/operations.js'
+import { addInventoryItem, deleteInventoryItem, consumeInventoryItem } from '../db/operations.js'
+import { round4 } from '../lib/units.js'
 
 const INITIAL_FORM = {
   food_name: '',
@@ -11,6 +12,12 @@ const INITIAL_FORM = {
 }
 
 const QUICK_FOODS = ['鸡蛋', '西红柿', '土豆', '葱', '姜', '蒜']
+
+const QUICK_RATIOS = [
+  { label: '1/4', ratio: 0.25 },
+  { label: '1/3', ratio: 1 / 3 },
+  { label: '1/2', ratio: 0.5 },
+]
 
 const DOT_CLASSES = [
   'bg-emerald-500',
@@ -25,6 +32,11 @@ export default function InventoryPage() {
   const [saving, setSaving] = useState(false)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState({})
+  const [editingId, setEditingId] = useState(null)
+  const [usedInput, setUsedInput] = useState('')
+  const [armDeleteId, setArmDeleteId] = useState(null)
+  const [busyId, setBusyId] = useState(null)
+  const [notice, setNotice] = useState('')
   const nameRef = useRef(null)
   const amountRef = useRef(null)
   const submittingRef = useRef(false)
@@ -114,12 +126,57 @@ export default function InventoryPage() {
     submitForm()
   }
 
-  const handleDelete = async (id, name) => {
-    if (!window.confirm(`确定要从库存中移除「${name}」吗？`)) return
+  function openUsePanel(item) {
+    setNotice('')
+    setArmDeleteId(null)
+    setEditingId((prev) => (prev === item.id ? null : item.id))
+    setUsedInput('')
+  }
+
+  function closeUsePanel() {
+    setEditingId(null)
+    setUsedInput('')
+    setArmDeleteId(null)
+  }
+
+  async function handleConsume(item) {
+    const used = Number(usedInput)
+    if (!Number.isFinite(used) || used <= 0) {
+      setNotice('请先填一个大于 0 的数量')
+      return
+    }
+
+    setBusyId(item.id)
     try {
-      await deleteInventoryItem(id)
+      const result = await consumeInventoryItem(item.id, used)
+      setNotice(
+        result.removed
+          ? `「${item.food_name}」已用完并从库存移除，共扣减 ${result.deducted}${item.unit}`
+          : `已用掉 ${result.deducted}${item.unit}「${item.food_name}」，还剩 ${result.nextAmount}${item.unit}`,
+      )
+      closeUsePanel()
     } catch (err) {
-      setError(`删除失败：${err.message}`)
+      setNotice(`扣减失败：${err.message}`)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function handleDelete(item) {
+    if (armDeleteId !== item.id) {
+      setArmDeleteId(item.id)
+      return
+    }
+
+    setBusyId(item.id)
+    try {
+      await deleteInventoryItem(item.id)
+      setNotice(`已删除「${item.food_name}」`)
+      closeUsePanel()
+    } catch (err) {
+      setNotice(`删除失败：${err.message}`)
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -255,6 +312,20 @@ export default function InventoryPage() {
           )}
         </div>
 
+        {notice && (
+          <div className="ui-notice mb-3 flex items-start justify-between gap-3" role="status">
+            <span>{notice}</span>
+            <button
+              className="ui-icon-btn shrink-0"
+              type="button"
+              onClick={() => setNotice('')}
+              aria-label="关闭提示"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {!items ? (
           <p className="ui-empty">正在读取本地数据…</p>
         ) : items.length === 0 ? (
@@ -304,30 +375,115 @@ export default function InventoryPage() {
                         rows.map((item) => {
                           const needRestock = Number(item.amount) <= 1
                           return (
-                            <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className={`truncate text-sm font-semibold ${needRestock ? 'text-rose-600' : 'text-slate-800'}`}>
-                                  {item.food_name}
-                                </span>
-                                {needRestock && (
-                                  <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] text-rose-600">
-                                    待补货
+                            <li key={item.id} className="px-3 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className={`truncate text-sm font-semibold ${needRestock ? 'text-rose-600' : 'text-slate-800'}`}>
+                                    {item.food_name}
                                   </span>
-                                )}
+                                  {needRestock && (
+                                    <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] text-rose-600">
+                                      待补货
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-3">
+                                  <span className={`text-sm tabular-nums ${needRestock ? 'font-semibold text-rose-600' : 'text-slate-600'}`}>
+                                    {Number(item.amount).toLocaleString('zh-CN')} <small className={needRestock ? 'text-rose-400' : 'text-slate-400'}>{item.unit}</small>
+                                  </span>
+                                  <button
+                                    className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700"
+                                    type="button"
+                                    onClick={() => openUsePanel(item)}
+                                    aria-expanded={editingId === item.id}
+                                    aria-label={`调整 ${item.food_name} 的用量`}
+                                  >
+                                    {editingId === item.id ? '收起' : '用掉'}
+                                  </button>
+                                </div>
                               </div>
-                              <div className="flex shrink-0 items-center gap-3">
-                                <span className={`text-sm tabular-nums ${needRestock ? 'font-semibold text-rose-600' : 'text-slate-600'}`}>
-                                  {Number(item.amount).toLocaleString('zh-CN')} <small className={needRestock ? 'text-rose-400' : 'text-slate-400'}>{item.unit}</small>
-                                </span>
-                                <button
-                                  className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-sm text-rose-600 transition hover:bg-rose-50"
-                                  type="button"
-                                  onClick={() => handleDelete(item.id, item.food_name)}
-                                  aria-label={`删除 ${item.food_name}`}
-                                >
-                                  删除
-                                </button>
-                              </div>
+
+                              {editingId === item.id && (
+                                <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                                  <p className="m-0 text-xs text-slate-500">
+                                    当前 {Number(item.amount).toLocaleString('zh-CN')} {item.unit}，选择用掉多少
+                                  </p>
+
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    {QUICK_RATIOS.map(({ label, ratio }) => (
+                                      <button
+                                        key={label}
+                                        type="button"
+                                        className="inline-flex min-h-11 items-center rounded-full border border-slate-200 bg-white px-3.5 text-sm text-slate-600 transition hover:border-brand-300 hover:text-brand-700 active:scale-95"
+                                        onClick={() => setUsedInput(String(round4((Number(item.amount) || 0) * ratio)))}
+                                      >
+                                        {label}
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      className="inline-flex min-h-11 items-center rounded-full border border-rose-200 bg-white px-3.5 text-sm text-rose-600 transition hover:bg-rose-50 active:scale-95"
+                                      onClick={() => setUsedInput(String(item.amount))}
+                                    >
+                                      全部用完
+                                    </button>
+                                  </div>
+
+                                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                    <input
+                                      className="ui-input w-28"
+                                      type="number"
+                                      inputMode="decimal"
+                                      enterKeyHint="done"
+                                      min="0"
+                                      step="any"
+                                      value={usedInput}
+                                      onChange={(event) => setUsedInput(event.target.value)}
+                                      onKeyDown={(event) => {
+                                        if (event.key !== 'Enter') return
+                                        if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                                        event.preventDefault()
+                                        handleConsume(item)
+                                      }}
+                                      placeholder="用掉多少"
+                                      aria-label={`用掉多少 ${item.food_name}`}
+                                    />
+                                    <span className="text-sm text-slate-500">{item.unit}</span>
+                                    <button
+                                      className="ui-btn-primary"
+                                      type="button"
+                                      disabled={busyId === item.id}
+                                      onClick={() => handleConsume(item)}
+                                    >
+                                      确认扣减
+                                    </button>
+                                    <button
+                                      className={armDeleteId === item.id
+                                        ? 'ui-btn-soft border-rose-300 bg-rose-500 text-white hover:bg-rose-600 hover:text-white'
+                                        : 'ui-btn-soft border-rose-200 text-rose-600 hover:bg-rose-50'}
+                                      type="button"
+                                      disabled={busyId === item.id}
+                                      onClick={() => handleDelete(item)}
+                                    >
+                                      {armDeleteId === item.id ? '确认删除' : '删除整项'}
+                                    </button>
+                                    <button className="ui-btn-ghost" type="button" onClick={closeUsePanel}>
+                                      取消
+                                    </button>
+                                  </div>
+
+                                  {Number(usedInput) > (Number(item.amount) || 0) && (
+                                    <p className="mb-0 mt-2 text-xs text-amber-600">
+                                      超过当前库存，会按「全部用完」处理
+                                    </p>
+                                  )}
+                                  {armDeleteId === item.id && (
+                                    <p className="mb-0 mt-2 text-xs text-rose-600">
+                                      再点一次「确认删除」才会移除，点「取消」可撤销
+                                    </p>
+                                  )}
+                                </div>
+                              )}
                             </li>
                           )
                         })

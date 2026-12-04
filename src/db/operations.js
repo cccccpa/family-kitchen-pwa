@@ -51,6 +51,40 @@ export async function deleteInventoryItem(id) {
 }
 
 /**
+ * 手动扣减：按指定数量用掉一部分库存（用不完整项时删除该行）。
+ * 数量超过当前库存时按「全部用完」处理，日志记录实际扣减量。
+ */
+export async function consumeInventoryItem(id, usedAmount) {
+  const used = Number(usedAmount)
+  if (!Number.isFinite(used) || used <= 0) throw new Error('用掉的数量必须大于 0')
+
+  return db.transaction('rw', db.inventory, db.inventory_logs, async () => {
+    const item = await db.inventory.get(id)
+    if (!item) throw new Error('这项食材已经不在库存里了')
+
+    const current = Number(item.amount) || 0
+    const deducted = round4(Math.min(used, current))
+    const nextAmount = round4(current - deducted)
+
+    if (nextAmount <= 0) {
+      await db.inventory.delete(id)
+    } else {
+      await db.inventory.update(id, { amount: nextAmount })
+    }
+
+    await db.inventory_logs.add({
+      food_name: item.food_name,
+      change_amount: -deducted,
+      action: '扣减',
+      recipe_id: null,
+      timestamp: Date.now(),
+    })
+
+    return { removed: nextAmount <= 0, nextAmount: Math.max(nextAmount, 0), deducted }
+  })
+}
+
+/**
  * 按菜谱扣减库存，按 recipe_id 写日志。
  * 与推荐算法共用 units.js 的匹配/换算口径：
  *   - 调料与可省略项不参与扣减（算法中也忽略）
