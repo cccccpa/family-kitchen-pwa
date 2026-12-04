@@ -1,17 +1,16 @@
 import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, CATEGORIES, UNITS } from '../db/db.js'
-import { addInventoryItem, deleteInventoryItem, consumeInventoryItem, bulkConsumeInventory, bulkDeleteInventory } from '../db/operations.js'
+import {
+  deleteInventoryItem,
+  consumeInventoryItem,
+  bulkConsumeInventory,
+  bulkDeleteInventory,
+  addInventoryItems,
+} from '../db/operations.js'
 import { round4 } from '../lib/units.js'
-
-const INITIAL_FORM = {
-  food_name: '',
-  category: CATEGORIES[0],
-  amount: '',
-  unit: UNITS[0],
-}
-
-const QUICK_FOODS = ['鸡蛋', '西红柿', '土豆', '葱', '姜', '蒜']
+import { parseInventoryText } from '../lib/inventoryParser.js'
+import { guessCategory } from '../lib/categoryGuess.js'
 
 const QUICK_RATIOS = [
   { label: '1/4', ratio: 0.25 },
@@ -27,9 +26,10 @@ const DOT_CLASSES = [
 ]
 
 export default function InventoryPage() {
-  const [form, setForm] = useState(INITIAL_FORM)
+  const [text, setText] = useState('')
+  const [draft, setDraft] = useState([])
   const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
+  const [committing, setCommitting] = useState(false)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState({})
   const [editingId, setEditingId] = useState(null)
@@ -41,15 +41,61 @@ export default function InventoryPage() {
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [armBatchDelete, setArmBatchDelete] = useState(false)
-  const nameRef = useRef(null)
-  const amountRef = useRef(null)
-  const submittingRef = useRef(false)
+  const seqRef = useRef(0)
 
   const items = useLiveQuery(() => db.inventory.orderBy('food_name').toArray(), [])
   const logs = useLiveQuery(
     () => db.inventory_logs.orderBy('timestamp').reverse().limit(5).toArray(),
     [],
   )
+
+  // 常用食材：按历史「入库」次数排序，数量不足时用现有库存补足，凑满 10 个
+  const frequentFoods = useLiveQuery(async () => {
+    const [entries, stocks] = await Promise.all([
+      db.inventory_logs.where('action').equals('入库').toArray(),
+      db.inventory.toArray(),
+    ])
+
+    const counter = new Map()
+    for (const log of entries) {
+      const name = String(log.food_name ?? '').trim()
+      if (!name) continue
+      counter.set(name, (counter.get(name) ?? 0) + 1)
+    }
+
+    const stockByName = new Map()
+    for (const row of stocks) {
+      if (!stockByName.has(row.food_name)) stockByName.set(row.food_name, row)
+    }
+
+    const ranked = [...counter.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name)
+
+    for (const row of stocks) {
+      if (!counter.has(row.food_name)) ranked.push(row.food_name)
+    }
+
+    if (!ranked.length) {
+      return [
+        { food_name: '鸡蛋', unit: '个' },
+        { food_name: '西红柿', unit: '个' },
+        { food_name: '土豆', unit: '个' },
+        { food_name: '葱', unit: '根' },
+        { food_name: '姜', unit: '块' },
+        { food_name: '蒜', unit: '颗' },
+      ].map((item) => ({ ...item, category: guessCategory(item.food_name) }))
+    }
+
+    return ranked.slice(0, 10).map((name) => {
+      const row = stockByName.get(name)
+      return {
+        food_name: name,
+        unit: row?.unit ?? '个',
+        category: row?.category ?? guessCategory(name),
+      }
+    })
+  }, [])
 
   const filteredItems = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -72,62 +118,82 @@ export default function InventoryPage() {
 
   const visibleGroups = query.trim() ? groups.filter((group) => group.rows.length > 0) : groups
 
-  const updateField = (field) => (event) => {
-    setForm((prev) => ({ ...prev, [field]: event.target.value }))
+  const nextKey = () => {
+    seqRef.current += 1
+    return `row-${seqRef.current}`
   }
 
-  function handleQuickAdd(food) {
-    setForm((prev) => ({ ...prev, food_name: food, amount: '1' }))
+  function handleParse() {
     setError('')
-    amountRef.current?.focus()
-  }
-
-  async function submitForm() {
-    if (submittingRef.current) return
-
-    const name = form.food_name.trim()
-    const amount = Number(form.amount)
-
-    if (!name) {
-      setError('请填写食材名称')
-      nameRef.current?.focus()
-      return
-    }
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setError('数量必须是大于 0 的数字')
-      amountRef.current?.focus()
+    if (!text.trim()) {
+      setError('先把要说的话写进来，比如「鸡蛋十个 西红柿三斤」')
       return
     }
 
+    const parsed = parseInventoryText(text)
+    if (!parsed.length) {
+      setError('没识别出食材，换个写法试试，比如「鸡蛋 10 个」')
+      return
+    }
+
+    setDraft(parsed.map((item) => ({ ...item, key: nextKey() })))
+    setNotice(`识别出 ${parsed.length} 项，确认无误后点「确认全部入库」`)
+  }
+
+  function addQuickFood(food) {
     setError('')
-    submittingRef.current = true
-    setSaving(true)
+    setDraft((prev) => {
+      const hit = prev.find((row) => row.food_name === food.food_name)
+      if (hit) {
+        return prev.map((row) => (
+          row.key === hit.key ? { ...row, amount: round4(Number(row.amount) + 1) } : row
+        ))
+      }
+      return [...prev, { ...food, amount: 1, key: nextKey() }]
+    })
+    setNotice(`已把「${food.food_name}」加到下方预览，数量默认 1，可自行修改`)
+  }
+
+  function patchDraft(key, patch) {
+    setDraft((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)))
+  }
+
+  function removeDraft(key) {
+    setDraft((prev) => prev.filter((row) => row.key !== key))
+  }
+
+  async function handleCommit() {
+    if (!draft.length) {
+      setError('预览列表是空的，先解析或点常用食材')
+      return
+    }
+
+    const invalid = draft.find(
+      (row) => !String(row.food_name).trim() || !(Number(row.amount) > 0),
+    )
+    if (invalid) {
+      setError('有条目的名称或数量不合法，改好后再入库')
+      return
+    }
+
+    setCommitting(true)
+    setError('')
     try {
-      await addInventoryItem({
-        food_name: name,
-        category: form.category,
-        amount,
-        unit: form.unit,
-      })
-      setForm((prev) => ({ ...prev, food_name: '', amount: '' }))
+      const result = await addInventoryItems(
+        draft.map(({ key, ...row }) => ({
+          ...row,
+          food_name: String(row.food_name).trim(),
+          amount: Number(row.amount),
+        })),
+      )
+      setNotice(`已入库 ${result.added} 项`)
+      setDraft([])
+      setText('')
     } catch (err) {
-      setError(`保存失败：${err.message}`)
+      setError(`入库失败：${err.message}`)
     } finally {
-      submittingRef.current = false
-      setSaving(false)
+      setCommitting(false)
     }
-  }
-
-  function handleSubmit(event) {
-    event.preventDefault()
-    submitForm()
-  }
-
-  function handleEnterKey(event) {
-    if (event.key !== 'Enter') return
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    event.preventDefault()
-    submitForm()
   }
 
   function openUsePanel(item) {
@@ -262,85 +328,125 @@ export default function InventoryPage() {
         </div>
       </header>
 
-      <form className="ui-card mb-4" onSubmit={handleSubmit}>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <div className="ui-field">
-            <label className="ui-label" htmlFor="food_name">食材名称</label>
-            <input
-              ref={nameRef}
-              className="ui-input"
-              id="food_name"
-              type="text"
-              inputMode="text"
-              enterKeyHint="done"
-              autoComplete="off"
-              value={form.food_name}
-              onChange={updateField('food_name')}
-              onKeyDown={handleEnterKey}
-              placeholder="例如：鸡蛋"
-            />
-          </div>
+      <section className="ui-card mb-4">
+        <label className="ui-label" htmlFor="quick-text">一句话录入</label>
+        <textarea
+          id="quick-text"
+          className="min-h-[150px] w-full resize-y rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-base leading-relaxed text-slate-800 outline-none transition placeholder:text-slate-300 focus:border-brand-500 focus:bg-white focus:ring-2 focus:ring-brand-100"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder={'用语音或键盘随便说，一次能识别好几样：\n鸡蛋十个 西红柿三斤 葱两把\n也可以每行一条：\n五花肉 500 克\n大蒜 2 颗'}
+          spellCheck={false}
+        />
 
-          <div className="ui-field">
-            <label className="ui-label" htmlFor="category">分类</label>
-            <select className="ui-select" id="category" value={form.category} onChange={updateField('category')}>
-              {CATEGORIES.map((category) => (
-                <option key={category} value={category}>{category}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="ui-field">
-            <label className="ui-label" htmlFor="amount">数量</label>
-            <input
-              ref={amountRef}
-              className="ui-input"
-              id="amount"
-              type="number"
-              inputMode="decimal"
-              enterKeyHint="done"
-              min="0"
-              step="any"
-              value={form.amount}
-              onChange={updateField('amount')}
-              onKeyDown={handleEnterKey}
-              placeholder="0"
-            />
-          </div>
-
-          <div className="ui-field">
-            <label className="ui-label" htmlFor="unit">单位</label>
-            <select className="ui-select" id="unit" value={form.unit} onChange={updateField('unit')}>
-              {UNITS.map((unit) => (
-                <option key={unit} value={unit}>{unit}</option>
-              ))}
-            </select>
-          </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button className="ui-btn-primary flex-1" type="button" onClick={handleParse}>智能解析</button>
+          {text && (
+            <button className="ui-btn-ghost" type="button" onClick={() => setText('')}>清空文本</button>
+          )}
         </div>
-
-        <div className="mt-3.5">
-          <p className="mb-2 text-xs text-slate-400">常用食材快捷标签</p>
-          <div className="flex flex-wrap gap-2">
-            {QUICK_FOODS.map((food) => (
-              <button
-                key={food}
-                type="button"
-                onClick={() => handleQuickAdd(food)}
-                className="inline-flex min-h-11 items-center rounded-full border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-600 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 active:scale-95"
-              >
-                {food}
-              </button>
-            ))}
-          </div>
-        </div>
+        <p className="mb-0 mt-2 text-xs leading-relaxed text-slate-400">
+          支持「鸡蛋10个」「鸡蛋 10 个」「鸡蛋十个」「西红柿3斤」「葱两把」；斤按 500 克、两按 50 克换算，单位自动归一。
+        </p>
 
         {error && <p className="ui-error" role="alert">{error}</p>}
 
-        <button className="ui-btn-primary mt-4 w-full" type="submit" disabled={saving}>
-          {saving ? '保存中…' : '添加'}
-        </button>
-        <p className="mb-0 mt-2 text-center text-[11px] text-slate-400">在输入框按回车即可快速添加</p>
-      </form>
+        {frequentFoods?.length > 0 && (
+          <div className="mt-4">
+            <p className="mb-2 text-xs text-slate-400">常用食材 · 点一下加进下方预览</p>
+            <div className="flex flex-wrap gap-2">
+              {frequentFoods.map((food) => (
+                <button
+                  key={food.food_name}
+                  type="button"
+                  onClick={() => addQuickFood(food)}
+                  className="inline-flex min-h-11 items-center rounded-full border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-600 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 active:scale-95"
+                >
+                  {food.food_name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {draft.length > 0 && (
+        <section className="ui-card mb-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="ui-heading mb-0">解析结果 · {draft.length} 项</h2>
+            <button className="ui-btn-ghost px-3 text-xs" type="button" onClick={() => setDraft([])}>清空列表</button>
+          </div>
+
+          <div className="space-y-2.5">
+            {draft.map((row) => (
+              <div key={row.key} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr_1fr_1.1fr_auto] sm:items-end">
+                  <div className="ui-field">
+                    <label className="ui-label">食材</label>
+                    <input
+                      className="ui-input"
+                      value={row.food_name}
+                      onChange={(event) => patchDraft(row.key, { food_name: event.target.value })}
+                    />
+                  </div>
+                  <div className="ui-field">
+                    <label className="ui-label">数量</label>
+                    <input
+                      className="ui-input"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="any"
+                      value={row.amount}
+                      onChange={(event) => patchDraft(row.key, { amount: event.target.value })}
+                    />
+                  </div>
+                  <div className="ui-field">
+                    <label className="ui-label">单位</label>
+                    <select
+                      className="ui-select"
+                      value={row.unit}
+                      onChange={(event) => patchDraft(row.key, { unit: event.target.value })}
+                    >
+                      {Array.from(new Set([row.unit, ...UNITS])).map((unit) => (
+                        <option key={unit} value={unit}>{unit}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="ui-field">
+                    <label className="ui-label">分类</label>
+                    <select
+                      className="ui-select"
+                      value={row.category}
+                      onChange={(event) => patchDraft(row.key, { category: event.target.value })}
+                    >
+                      {CATEGORIES.map((category) => (
+                        <option key={category} value={category}>{category}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    className="ui-btn-soft border-rose-200 text-rose-600 hover:bg-rose-50"
+                    type="button"
+                    onClick={() => removeDraft(row.key)}
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <button
+            className="ui-btn-primary mt-4 w-full"
+            type="button"
+            onClick={handleCommit}
+            disabled={committing}
+          >
+            {committing ? '入库中…' : `确认全部入库（${draft.length} 项）`}
+          </button>
+        </section>
+      )}
 
       <section className="ui-card mb-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

@@ -51,6 +51,51 @@ export async function deleteInventoryItem(id) {
 }
 
 /**
+ * 批量入库（智能解析确认后调用）：同一事务内逐条写入，
+ * 同名称 + 同分类 + 同单位累加，其余新建；每条都记一条「入库」日志。
+ */
+export async function addInventoryItems(items) {
+  const list = (items ?? []).filter((item) => item && item.food_name && Number(item.amount) > 0)
+  if (!list.length) throw new Error('没有可入库的食材')
+
+  return db.transaction('rw', db.inventory, db.inventory_logs, async () => {
+    let added = 0
+
+    for (const item of list) {
+      const food_name = String(item.food_name).trim()
+      const category = item.category || '常备辅材'
+      const unit = item.unit || '个'
+      const amount = round4(Number(item.amount))
+
+      const existing = await db.inventory
+        .where('food_name')
+        .equals(food_name)
+        .filter((row) => row.category === category && row.unit === unit)
+        .first()
+
+      if (existing) {
+        await db.inventory.update(existing.id, {
+          amount: round4(Number(existing.amount) + amount),
+        })
+      } else {
+        await db.inventory.add({ food_name, category, amount, unit })
+      }
+
+      await db.inventory_logs.add({
+        food_name,
+        change_amount: amount,
+        action: '入库',
+        recipe_id: null,
+        timestamp: Date.now(),
+      })
+      added += 1
+    }
+
+    return { added }
+  })
+}
+
+/**
  * 手动扣减：按指定数量用掉一部分库存（用不完整项时删除该行）。
  * 数量超过当前库存时按「全部用完」处理，日志记录实际扣减量。
  */
