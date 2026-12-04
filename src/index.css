@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-50: #f0fdfa;
+  --color-brand-100: #ccfbf1;
+  --color-brand-200: #99f6e4;
+  --color-brand-500: #14b8a6;
+  --color-brand-600: #0f766e;
+  --color-brand-700: #115e59;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-[#f7f9f8] font-sans text-slate-800;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  /* 手机上点按钮时去掉默认的蓝色高亮块，保留柔和的按压反馈 */
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@layer components {
+  .ui-page {
+    @apply mx-auto w-full max-w-3xl px-4 pb-16 pt-5 sm:px-6;
+  }
+
+  .ui-card {
+    @apply rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_2px_14px_rgba(15,23,42,0.05)];
+  }
+
+  .ui-label {
+    @apply mb-1.5 block text-xs font-semibold text-slate-500;
+  }
+
+  .ui-input {
+    @apply h-11 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-300 focus:border-brand-500 focus:ring-2 focus:ring-brand-100;
+  }
+
+  .ui-select {
+    @apply h-11 min-h-11 w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 pr-8 text-sm text-slate-800 outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100;
+  }
+
+  .ui-field {
+    @apply min-w-0 w-full flex-1;
+  }
+
+  .ui-btn {
+    @apply inline-flex h-11 min-h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-semibold transition active:scale-[0.98];
+  }
+
+  .ui-btn-primary {
+    @apply inline-flex h-11 min-h-11 items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-4 text-sm font-semibold text-white shadow-sm shadow-brand-600/20 transition hover:bg-brand-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none;
+  }
+
+  .ui-btn-ghost {
+    @apply inline-flex h-11 min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition hover:border-brand-500 hover:text-brand-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .ui-btn-soft {
+    @apply inline-flex h-11 min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition hover:border-brand-500 hover:text-brand-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .ui-icon-btn {
+    @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-600;
+  }
+
+  .ui-chip {
+    @apply inline-flex min-h-11 items-center rounded-full px-4 py-2 text-sm font-medium transition active:scale-[0.98];
+  }
+
+  .ui-notice {
+    @apply mb-4 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm text-brand-700;
+  }
+
+  .ui-error {
+    @apply mt-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700;
+  }
+
+  .ui-empty {
+    @apply py-10 text-center text-sm text-slate-400;
+  }
+
+  .ui-heading {
+    @apply text-base font-semibold text-slate-800;
+  }
+
+  .ui-kicker {
+    @apply text-[11px] font-bold tracking-[0.08em] text-brand-600;
+  }
+}
