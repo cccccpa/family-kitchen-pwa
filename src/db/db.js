@@ -24,4 +24,4 @@ db.version(1).stores({
 })
 
 export const CATEGORIES = ['生鲜', '干货', '常备辅材', '调料']
-export const UNITS = ['g', 'kg', 'ml', 'L', '个', '根', '颗', '勺', '包', '瓶']
+export const UNITS = ['g', 'kg', 'ml', 'L', '个', '根', '颗', '条', '勺', '包', '瓶']

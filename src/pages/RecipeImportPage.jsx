@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   PROVIDERS,
   DIFFICULTIES,
@@ -7,6 +7,8 @@ import {
   friendlyApiError,
 } from '../lib/recipeImport.js'
 import { saveImportedRecipe, updateImportedRecipe, deleteImportedRecipe } from '../db/importRecipe.js'
+import { RECIPE_LIBRARY, LIBRARY_GROUPS } from '../db/recipeLibrary.js'
+import { addLibraryRecipes, getLibraryExistingTitles } from '../db/libraryImport.js'
 
 const readSession = (key, fallback) => {
   try {
@@ -56,6 +58,39 @@ export default function RecipeImportPage() {
   const [savedId, setSavedId] = useState(null)
   const [rawContent, setRawContent] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [existingTitles, setExistingTitles] = useState(() => new Set())
+  const [addingLibrary, setAddingLibrary] = useState('')
+  const [libraryNotice, setLibraryNotice] = useState('')
+  const [libraryError, setLibraryError] = useState('')
+
+  useEffect(() => {
+    getLibraryExistingTitles()
+      .then(setExistingTitles)
+      .catch(() => {})
+  }, [])
+
+  async function handleAddLibrary(title) {
+    setAddingLibrary(title ?? 'all')
+    setLibraryError('')
+    setLibraryNotice('')
+    try {
+      const result = await addLibraryRecipes(title ? [title] : null)
+      setExistingTitles(await getLibraryExistingTitles())
+      if (title) {
+        setLibraryNotice(result.added ? `已添加「${title}」，去「菜谱推荐」就能看到` : `「${title}」已经在菜谱库里了`)
+      } else if (result.added) {
+        setLibraryNotice(
+          `已添加 ${result.added} 道菜${result.skipped ? `，跳过 ${result.skipped} 道（已在库中）` : ''}，去「菜谱推荐」看看能做什么`,
+        )
+      } else {
+        setLibraryNotice(`菜谱库里的 ${result.skipped} 道菜都已在库中，没有重复添加`)
+      }
+    } catch (err) {
+      setLibraryError(`添加失败：${err.message}`)
+    } finally {
+      setAddingLibrary('')
+    }
+  }
 
   function changeProvider(value) {
     setProvider(value)
@@ -157,6 +192,73 @@ export default function RecipeImportPage() {
           <p className="m-0 mt-0.5 text-xs text-slate-400">粘贴网页菜谱文字，由大模型整理成结构化数据</p>
         </div>
       </header>
+
+      <section className="ui-card mb-4">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="m-0 text-base font-semibold text-slate-800">快捷录入 · 家常菜谱库</h2>
+            <p className="m-0 mt-1 text-xs leading-relaxed text-slate-400">
+              共 {RECIPE_LIBRARY.length} 道，只备配菜和配料（主料 / 辅料 / 调料齐全），做法自己搜就行
+            </p>
+          </div>
+          <button
+            className="ui-btn-primary shrink-0"
+            type="button"
+            disabled={Boolean(addingLibrary)}
+            onClick={() => handleAddLibrary()}
+          >
+            {addingLibrary === 'all' ? '添加中…' : '全部添加'}
+          </button>
+        </div>
+
+        <div className="space-y-5">
+          {LIBRARY_GROUPS.map((group) => {
+            const dishes = RECIPE_LIBRARY.filter((dish) => dish.group === group)
+            if (!dishes.length) return null
+            return (
+              <div key={group}>
+                <div className="mb-2 flex items-center gap-2">
+                  <h3 className="m-0 text-sm font-semibold text-slate-700">{group}</h3>
+                  <span className="text-xs text-slate-400">{dishes.length} 道</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {dishes.map((dish) => {
+                    const inLibrary = existingTitles.has(dish.title)
+                    return (
+                      <div
+                        key={dish.title}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/50 p-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="m-0 truncate text-sm font-medium text-slate-800">{dish.title}</p>
+                          <p className="m-0 mt-0.5 text-xs text-slate-400">
+                            {dish.total_time_minutes} 分钟 · {dish.difficulty} · {dish.ingredients.length} 种用料
+                          </p>
+                          <p className="m-0 mt-1 truncate text-xs text-slate-400">
+                            {dish.ingredients.map((item) => item.food_name).slice(0, 5).join('、')}
+                            {dish.ingredients.length > 5 ? ' 等' : ''}
+                          </p>
+                        </div>
+                        <button
+                          className="ui-btn-soft shrink-0"
+                          type="button"
+                          disabled={inLibrary || Boolean(addingLibrary)}
+                          onClick={() => handleAddLibrary(dish.title)}
+                        >
+                          {inLibrary ? '已在库中' : addingLibrary === dish.title ? '添加中…' : '添加'}
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {libraryNotice && <p className="ui-notice mt-4" role="status">{libraryNotice}</p>}
+        {libraryError && <p className="ui-error" role="alert">{libraryError}</p>}
+      </section>
 
       <section className="ui-card mb-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
