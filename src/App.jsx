@@ -3,12 +3,14 @@ import InventoryPage from './pages/InventoryPage.jsx'
 import RecipeRecommendPage from './pages/RecipeRecommendPage.jsx'
 import RecipeImportPage from './pages/RecipeImportPage.jsx'
 import ShoppingListPage from './pages/ShoppingListPage.jsx'
+import RecipeRoulettePage from './pages/RecipeRoulettePage.jsx'
 import InstallPrompt from './components/InstallPrompt.jsx'
 import { createBackup, downloadBackup, parseBackup, importBackup } from './lib/backup.js'
 
 const TABS = [
   { key: 'inventory', label: '库存录入' },
   { key: 'recipes', label: '菜谱推荐' },
+  { key: 'roulette', label: '吃什么' },
   { key: 'import', label: '菜谱导入' },
   { key: 'shopping', label: '购物清单' },
 ]
@@ -112,7 +114,7 @@ export default function App() {
         </div>
       )}
 
-      <nav className="mx-auto flex w-full max-w-3xl gap-1.5 px-4 pt-3 sm:px-6" aria-label="主导航">
+      <nav className="mx-auto flex w-full max-w-3xl flex-wrap gap-1.5 px-4 pt-3 sm:px-6" aria-label="主导航">
         {TABS.map((item) => (
           <button
             key={item.key}
@@ -120,8 +122,8 @@ export default function App() {
             onClick={() => selectTab(item.key)}
             className={
               tab === item.key
-                ? 'h-11 min-h-11 flex-1 rounded-xl bg-brand-600 text-sm font-semibold text-white shadow-sm shadow-brand-600/20 transition'
-                : 'h-11 min-h-11 flex-1 rounded-xl border border-slate-200/80 bg-white text-sm font-medium text-slate-500 transition hover:border-brand-200 hover:text-brand-700'
+                ? 'h-11 min-h-11 min-w-[calc(33.333%-0.4rem)] flex-1 rounded-xl bg-brand-600 text-sm font-semibold text-white shadow-sm shadow-brand-600/20 transition sm:min-w-0'
+                : 'h-11 min-h-11 min-w-[calc(33.333%-0.4rem)] flex-1 rounded-xl border border-slate-200/80 bg-white text-sm font-medium text-slate-500 transition hover:border-brand-200 hover:text-brand-700 sm:min-w-0'
             }
           >
             {item.label}
@@ -131,6 +133,7 @@ export default function App() {
 
       {tab === 'inventory' && <InventoryPage />}
       {tab === 'recipes' && <RecipeRecommendPage />}
+      {tab === 'roulette' && <RecipeRoulettePage onOpenRecipes={() => selectTab('recipes')} />}
       {tab === 'import' && <RecipeImportPage />}
       {tab === 'shopping' && <ShoppingListPage />}
 

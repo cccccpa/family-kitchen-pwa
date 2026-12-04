@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, CATEGORIES, UNITS } from '../db/db.js'
-import { addInventoryItem, deleteInventoryItem, consumeInventoryItem } from '../db/operations.js'
+import { addInventoryItem, deleteInventoryItem, consumeInventoryItem, bulkConsumeInventory, bulkDeleteInventory } from '../db/operations.js'
 import { round4 } from '../lib/units.js'
 
 const INITIAL_FORM = {
@@ -37,6 +37,10 @@ export default function InventoryPage() {
   const [armDeleteId, setArmDeleteId] = useState(null)
   const [busyId, setBusyId] = useState(null)
   const [notice, setNotice] = useState('')
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [armBatchDelete, setArmBatchDelete] = useState(false)
   const nameRef = useRef(null)
   const amountRef = useRef(null)
   const submittingRef = useRef(false)
@@ -180,6 +184,72 @@ export default function InventoryPage() {
     }
   }
 
+  function toggleBatchMode() {
+    setBatchMode((prev) => !prev)
+    setSelectedIds(new Set())
+    setArmBatchDelete(false)
+    setEditingId(null)
+    setNotice('')
+  }
+
+  function toggleSelected(id) {
+    setArmBatchDelete(false)
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function selectAllVisible() {
+    setArmBatchDelete(false)
+    setSelectedIds(new Set((filteredItems ?? []).map((item) => item.id)))
+  }
+
+  async function handleBulkConsume(ratio) {
+    if (!selectedIds.size) {
+      setNotice('先勾选要处理的食材')
+      return
+    }
+    setBatchBusy(true)
+    try {
+      const result = await bulkConsumeInventory([...selectedIds], ratio)
+      const label = ratio >= 1 ? '全部用完' : `用掉 ${Math.round(ratio * 100)}%`
+      setNotice(
+        `已对 ${result.changed} 项${label}${result.removed ? `，其中 ${result.removed} 项已清空移除` : ''}`,
+      )
+      setSelectedIds(new Set())
+      setArmBatchDelete(false)
+    } catch (err) {
+      setNotice(`批量扣减失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleBulkDelete() {
+    if (!selectedIds.size) {
+      setNotice('先勾选要删除的食材')
+      return
+    }
+    if (!armBatchDelete) {
+      setArmBatchDelete(true)
+      return
+    }
+    setBatchBusy(true)
+    try {
+      const result = await bulkDeleteInventory([...selectedIds])
+      setNotice(`已删除 ${result.removed} 项食材`)
+      setSelectedIds(new Set())
+      setArmBatchDelete(false)
+    } catch (err) {
+      setNotice(`批量删除失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   return (
     <div className="ui-page">
       <header className="mb-6 flex items-center gap-3.5">
@@ -275,8 +345,69 @@ export default function InventoryPage() {
       <section className="ui-card mb-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="ui-heading">当前库存</h2>
-          <span className="text-xs text-slate-400">{items?.length ?? 0} 项</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400">{items?.length ?? 0} 项</span>
+            <button
+              className={batchMode ? 'ui-btn-primary px-3 text-xs' : 'ui-btn-soft px-3 text-xs'}
+              type="button"
+              onClick={toggleBatchMode}
+              aria-pressed={batchMode}
+            >
+              {batchMode ? '退出批量' : '批量扣减'}
+            </button>
+          </div>
         </div>
+
+        {batchMode && (
+          <div className="mb-3 rounded-xl border border-brand-200 bg-brand-50/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="m-0 text-sm text-slate-700">
+                已选 <span className="font-semibold text-brand-700">{selectedIds.size}</span> 项
+                <span className="ml-2 text-xs text-slate-400">点食材行即可勾选</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button className="ui-btn-ghost px-3 text-xs" type="button" onClick={selectAllVisible}>
+                  全选当前列表
+                </button>
+                <button
+                  className="ui-btn-ghost px-3 text-xs"
+                  type="button"
+                  onClick={() => {
+                    setSelectedIds(new Set())
+                    setArmBatchDelete(false)
+                  }}
+                >
+                  清空选择
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button className="ui-btn-soft" type="button" disabled={batchBusy} onClick={() => handleBulkConsume(0.5)}>
+                用掉一半
+              </button>
+              <button className="ui-btn-soft" type="button" disabled={batchBusy} onClick={() => handleBulkConsume(0.25)}>
+                用掉 1/4
+              </button>
+              <button className="ui-btn-primary" type="button" disabled={batchBusy} onClick={() => handleBulkConsume(1)}>
+                全部用完
+              </button>
+              <button
+                className={armBatchDelete
+                  ? 'ui-btn-soft border-rose-300 bg-rose-500 text-white hover:bg-rose-600 hover:text-white'
+                  : 'ui-btn-soft border-rose-200 text-rose-600 hover:bg-rose-50'}
+                type="button"
+                disabled={batchBusy}
+                onClick={handleBulkDelete}
+              >
+                {armBatchDelete ? '确认删除选中' : '删除选中'}
+              </button>
+            </div>
+            {armBatchDelete && (
+              <p className="mb-0 mt-2 text-xs text-rose-600">再点一次「确认删除选中」才会移除，点「清空选择」可撤销</p>
+            )}
+          </div>
+        )}
 
         <div className="relative mb-4">
           <svg
@@ -376,8 +507,21 @@ export default function InventoryPage() {
                           const needRestock = Number(item.amount) <= 1
                           return (
                             <li key={item.id} className="px-3 py-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div
+                                className={`flex flex-wrap items-center justify-between gap-3 ${batchMode ? 'cursor-pointer rounded-lg px-2 py-1 transition hover:bg-brand-50/60' : ''}`}
+                                onClick={batchMode ? () => toggleSelected(item.id) : undefined}
+                              >
                                 <div className="flex min-w-0 items-center gap-2">
+                                  {batchMode && (
+                                    <input
+                                      className="h-5 w-5 shrink-0 accent-brand-600"
+                                      type="checkbox"
+                                      checked={selectedIds.has(item.id)}
+                                      onClick={(event) => event.stopPropagation()}
+                                      onChange={() => toggleSelected(item.id)}
+                                      aria-label={`选择 ${item.food_name}`}
+                                    />
+                                  )}
                                   <span className={`truncate text-sm font-semibold ${needRestock ? 'text-rose-600' : 'text-slate-800'}`}>
                                     {item.food_name}
                                   </span>
@@ -391,15 +535,20 @@ export default function InventoryPage() {
                                   <span className={`text-sm tabular-nums ${needRestock ? 'font-semibold text-rose-600' : 'text-slate-600'}`}>
                                     {Number(item.amount).toLocaleString('zh-CN')} <small className={needRestock ? 'text-rose-400' : 'text-slate-400'}>{item.unit}</small>
                                   </span>
-                                  <button
-                                    className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700"
-                                    type="button"
-                                    onClick={() => openUsePanel(item)}
-                                    aria-expanded={editingId === item.id}
-                                    aria-label={`调整 ${item.food_name} 的用量`}
-                                  >
-                                    {editingId === item.id ? '收起' : '用掉'}
-                                  </button>
+                                  {!batchMode && (
+                                    <button
+                                      className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700"
+                                      type="button"
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        openUsePanel(item)
+                                      }}
+                                      aria-expanded={editingId === item.id}
+                                      aria-label={`调整 ${item.food_name} 的用量`}
+                                    >
+                                      {editingId === item.id ? '收起' : '用掉'}
+                                    </button>
+                                  )}
                                 </div>
                               </div>
 

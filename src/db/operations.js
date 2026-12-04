@@ -85,6 +85,78 @@ export async function consumeInventoryItem(id, usedAmount) {
 }
 
 /**
+ * 批量扣减：对选中的多项按比例用掉（ratio = 1 表示全部用完）。
+ * 每项单独写一条日志；扣减后不足 1 份量的整行移除。
+ */
+export async function bulkConsumeInventory(ids, ratio = 1) {
+  const list = Array.from(new Set((ids ?? []).map(Number).filter((id) => Number.isFinite(id))))
+  if (!list.length) throw new Error('请先选中食材')
+
+  const factor = Number(ratio)
+  if (!Number.isFinite(factor) || factor <= 0) throw new Error('扣减比例必须大于 0')
+
+  return db.transaction('rw', db.inventory, db.inventory_logs, async () => {
+    let changed = 0
+    let removed = 0
+
+    for (const id of list) {
+      const item = await db.inventory.get(id)
+      if (!item) continue
+
+      const current = Number(item.amount) || 0
+      const deducted = round4(factor >= 1 ? current : current * factor)
+      if (deducted <= 0) continue
+
+      const nextAmount = round4(current - deducted)
+      if (nextAmount <= 0) {
+        await db.inventory.delete(id)
+        removed += 1
+      } else {
+        await db.inventory.update(id, { amount: nextAmount })
+      }
+
+      await db.inventory_logs.add({
+        food_name: item.food_name,
+        change_amount: -deducted,
+        action: '扣减',
+        recipe_id: null,
+        timestamp: Date.now(),
+      })
+      changed += 1
+    }
+
+    return { changed, removed }
+  })
+}
+
+/** 批量删除：整项移除并记录全额扣减 */
+export async function bulkDeleteInventory(ids) {
+  const list = Array.from(new Set((ids ?? []).map(Number).filter((id) => Number.isFinite(id))))
+  if (!list.length) throw new Error('请先选中食材')
+
+  return db.transaction('rw', db.inventory, db.inventory_logs, async () => {
+    let removed = 0
+
+    for (const id of list) {
+      const item = await db.inventory.get(id)
+      if (!item) continue
+
+      await db.inventory.delete(id)
+      await db.inventory_logs.add({
+        food_name: item.food_name,
+        change_amount: -Number(item.amount || 0),
+        action: '扣减',
+        recipe_id: null,
+        timestamp: Date.now(),
+      })
+      removed += 1
+    }
+
+    return { removed }
+  })
+}
+
+/**
  * 按菜谱扣减库存，按 recipe_id 写日志。
  * 与推荐算法共用 units.js 的匹配/换算口径：
  *   - 调料与可省略项不参与扣减（算法中也忽略）
